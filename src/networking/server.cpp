@@ -373,6 +373,16 @@ Server::Server(QWidget *parent) : QWidget(parent), ui(new Ui::Server)
 			detailsLayout->addItem(card.padSpacer);
 			detailsLayout->addWidget(card.test);
 
+			card.padStyle = new QPushButton(card.details);
+			card.padStyle->setCursor(Qt::PointingHandCursor);
+			card.padStyle->setMinimumHeight(30);
+			card.padStyle->setStyleSheet("QPushButton { color: #D8D8DE; border: 1px solid #34343A; border-radius: 4px; background: transparent; } "
+										 "QPushButton:hover { background: #1E1E22; border-color: #6A6A72; } "
+										 "QPushButton:pressed { background: #141416; }");
+			card.padStyle->hide();
+			connect(card.padStyle, &QPushButton::clicked, this, [this, i]() { changePadStyle(i + 1); });
+			detailsLayout->addWidget(card.padStyle);
+
 			card.disconnect = new QPushButton(tr("Disconnect"), card.details);
 			card.disconnect->setCursor(Qt::PointingHandCursor);
 			card.disconnect->setMinimumHeight(34);
@@ -715,7 +725,8 @@ void Server::initServer()
 			tr("No network address found. Connect this PC to a network and restart the server."));
 		ui->copyButton->setEnabled(false);
 	}
-	// Two QR codes per address: one for the phone app, one that opens the browser controller
+	// One QR code per address. It holds the web address, so the phone camera opens the browser controller and the AirDeck
+	// app reads the same code to connect.
 	{
 		auto *toggleRow = new QHBoxLayout();
 		toggleRow->setSpacing(6);
@@ -734,7 +745,8 @@ void Server::initServer()
 		toggleRow->addWidget(appButton);
 		toggleRow->addWidget(webButton);
 		toggleRow->addStretch();
-		ui->qrLayout->insertLayout(0, toggleRow);
+		appButton->hide();
+		webButton->hide();
 		const QString appHint = ui->hintLabel->text();
 		const auto choose = [this, appButton, webButton, appHint](bool web) {
 			webQr = web;
@@ -750,7 +762,7 @@ void Server::initServer()
 				webUrlLabel->setVisible(web);
 			}
 			if (ui->IPList->count() > 0)
-				ui->hintLabel->setText(web ? tr("Open the address below in the phone's browser, or scan the QR code with its camera.")
+				ui->hintLabel->setText(web ? tr("Scan the QR code with the AirDeck app or your phone's camera, or open the address below in a browser.")
 										   : appHint);
 		flattenLabels();
 			};
@@ -770,7 +782,7 @@ void Server::initServer()
 		}
 		webUrlLabel->setVisible(false);
 		ui->connectionLayout->insertWidget(ui->connectionLayout->indexOf(ui->portLabel) + 1, webUrlLabel);
-		updateQrPixmaps();
+		choose(true);
 	}
 	connect(ui->copyButton, &QPushButton::clicked, this, [this]() {
 		QListWidgetItem *current = ui->IPList->currentItem();
@@ -875,6 +887,86 @@ bool Server::padStyleIsPlayStation() const
 {
 	return serverMode == ExecutorType::VigemExecutor &&
 		   SettingsSingleton::instance().qsettings()->value("server/pad_style", "xbox").toString() == QLatin1String("playstation");
+}
+
+QString Server::deviceStyleKey(const Client &client) const
+{
+	QString key = deviceKey(client);
+	key.replace(QLatin1Char('.'), QLatin1Char('_')).replace(QLatin1Char(':'), QLatin1Char('_'));
+	return key;
+}
+
+bool Server::padStyleFor(const Client &client) const
+{
+	const QString own = SettingsSingleton::instance().qsettings()->value("pad_style_devices/" + deviceStyleKey(client)).toString();
+	if (own == QLatin1String("xbox"))
+		return false;
+	if (own == QLatin1String("playstation"))
+		return true;
+	return padStyleIsPlayStation();
+}
+
+bool Server::anyXboxOverride() const
+{
+	auto *settings = SettingsSingleton::instance().qsettings();
+	settings->beginGroup("pad_style_devices");
+	bool found = false;
+	for (const QString &key : settings->childKeys())
+		found = found || settings->value(key).toString() == QLatin1String("xbox");
+	settings->endGroup();
+	return found;
+}
+
+void Server::changePadStyle(int slot)
+{
+	if (serverMode != ExecutorType::VigemExecutor)
+		return;
+	const auto it = std::find_if(clients.begin(), clients.end(), [slot](const std::unique_ptr<Client> &c) { return c->active && c->slot == slot; });
+	if (it == clients.end())
+		return;
+	Client &client = **it;
+	auto *settings = SettingsSingleton::instance().qsettings();
+	const QString key = QStringLiteral("pad_style_devices/") + deviceStyleKey(client);
+	const QVariant previous = settings->value(key);
+	const bool toDs4 = !client.ds4;
+	settings->setValue(key, toDs4 ? QStringLiteral("playstation") : QStringLiteral("xbox"));
+	debugLog(QStringLiteral("Switching slot %1 (%2) to %3").arg(slot).arg(deviceKey(client), toDs4 ? QStringLiteral("DualShock 4") : QStringLiteral("Xbox 360")));
+	// An Xbox pad stays plugged in for the next device, a DualShock 4 is removed with its owner
+	if (client.pad != nullptr)
+	{
+		client.pad->release_all();
+		client.pad = nullptr;
+	}
+	if (client.executor)
+	{
+		client.executor->release_all();
+		client.executor.reset();
+	}
+	client.active = false;
+	client.slot = 0;
+	client.ds4 = false;
+	QString failure;
+	if (!activate(client, &failure))
+	{
+		if (previous.isValid())
+			settings->setValue(key, previous);
+		else
+			settings->remove(key);
+		QString again;
+		if (!activate(client, &again))
+		{
+			refuse(client, again);
+			return;
+		}
+		updateSlots();
+		ui->clientLabel->setText(failure);
+		return;
+	}
+	if (client.protocol == Client::Protocol::WebSocket)
+		sendWebJson(client, QJsonObject{{"t", "slot"}, {"n", client.slot}, {"v", webPageVersion()}});
+	else
+		client.socket->write("VGPSLOT:" + QByteArray::number(client.slot) + "\n");
+	updateSlots();
 }
 
 bool Server::multiControllerEnabled() const
@@ -1317,6 +1409,13 @@ void Server::updateSlots()
 		card.test->setText(tr("+  Connect device"));
 		card.test->setVisible(!active);
 		card.disconnect->setVisible(active);
+		card.padStyle->setVisible(active && serverMode == ExecutorType::VigemExecutor);
+		if (active)
+		{
+			card.padStyle->setText(owner->ds4 ? tr("DualShock 4  \u21C4  Xbox 360") : tr("Xbox 360  \u21C4  DualShock 4"));
+			card.padStyle->setToolTip(owner->ds4 ? tr("Appears to games as a DualShock 4. Click to appear as an Xbox 360 controller. The choice is remembered for this device.")
+												 : tr("Appears to games as an Xbox 360 controller. Click to appear as a DualShock 4. The choice is remembered for this device."));
+		}
 		card.test->setStyleSheet("QPushButton { color: #F5F5F5; border: 1px solid #4A4A52; border-radius: 4px; background: transparent; } "
 								 "QPushButton:hover { background: #1E1E22; border-color: #6A6A72; } "
 								 "QPushButton:pressed { background: #141416; }");
@@ -1416,11 +1515,25 @@ bool Server::activate(Client &client, QString *failure)
 		const int xboxInUse = static_cast<int>(std::count_if(
 			clients.begin(), clients.end(),
 			[](const std::unique_ptr<Client> &c) { return c->active && !c->ds4; }));
-		const bool psStyle = padStyleIsPlayStation();
-		const bool useDs4 = psStyle || xboxInUse >= 4;
+		const bool wantDs4 = padStyleFor(client);
+		// All eight slots are DualShock 4 only while PlayStation is the default and nothing needs an Xbox pad
+		const bool allEight = padStyleIsPlayStation() && xboxPads.empty() && xboxInUse == 0 && !anyXboxOverride();
+		const bool useDs4 = wantDs4 || xboxInUse >= 4;
+		if (!useDs4)
+		{
+			// Xbox pads are numbered from slot 1, so they cannot sit above DualShock 4 controllers that took those slots
+			for (const auto &other : clients)
+			{
+				if (other.get() != &client && other->active && other->ds4 && other->slot <= 4)
+				{
+					*failure = tr("Controllers 1 to 4 are DualShock 4 pads. Switch those to Xbox 360 first, or use a free DualShock 4 slot.");
+					return false;
+				}
+			}
+		}
 		if (useDs4)
 		{
-			const std::vector<int> candidates = psStyle ? std::vector<int>{1, 2, 3, 4, 5, 6, 7, 8} : std::vector<int>{5, 6, 7, 8};
+			const std::vector<int> candidates = allEight ? std::vector<int>{1, 2, 3, 4, 5, 6, 7, 8} : std::vector<int>{5, 6, 7, 8};
 			for (int candidate : candidates)
 			{
 				if (!slotUsed(candidate))
@@ -2200,7 +2313,7 @@ void Server::updateQrPixmaps()
 								   : tr("%1:%2").arg(qrAddresses[i]).arg(tcpServer->serverPort());
 		qrLabels[i]->setPixmap(QPixmap::fromImage(createQR(text)));
 	}
-	ui->qrCaption->setText(webQr ? tr("Scan with the phone camera to open the web controller")
+	ui->qrCaption->setText(webQr ? tr("Scan with the AirDeck app, or with your phone's camera to open the web controller")
 								 : tr("Scan with the AirDeck app"));
 	flattenLabels();
 }

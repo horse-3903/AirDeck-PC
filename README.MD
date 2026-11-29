@@ -25,7 +25,7 @@ Run this server on your Windows PC, connect a phone, and your games see a normal
 - **Xbox or PlayStation, your pick** - games detect each phone as an Xbox 360 controller or a DualShock 4, through the ViGEm driver. Or use Windows InputInjector, or keyboard and mouse with keymap profiles.
 - **App or browser** - the Android app, or any phone browser with the same layout editor and settings.
 - **Game rumble, tilt steering, response curves** - tuned per layout.
-- **Easy to join** - QR codes for the app and the browser, a ranked adapter list, and a live input test.
+- **Easy to join** - one QR code for the app and the browser, labelled addresses for each connection type, and a live input test.
 
 The full feature list, layouts and troubleshooting are in the [AirDeck docs](https://github.com/horse-3903/AirDeck).
 

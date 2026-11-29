@@ -101,6 +101,7 @@ class Server : public QWidget
 		QLabel *state = nullptr;
 		QPushButton *test = nullptr;
 		QPushButton *disconnect = nullptr;
+		QPushButton *padStyle = nullptr;
 		QLabel *ip = nullptr;
 		QLabel *input = nullptr;
 		QLabel *deviceIcon = nullptr;
@@ -184,6 +185,12 @@ class Server : public QWidget
 	bool multiControllerEnabled() const;
 	// True when the virtual controllers should appear to games as DualShock 4 pads instead of Xbox 360 pads
 	bool padStyleIsPlayStation() const;
+	// Which kind of pad a device gets: its own choice if it has one, otherwise the default from Preferences
+	bool padStyleFor(const Client &client) const;
+	bool anyXboxOverride() const;
+	QString deviceStyleKey(const Client &client) const;
+	// Switches the controller in a slot between an Xbox 360 and a DualShock 4 and remembers the choice for that device
+	void changePadStyle(int slot);
 	QString debugLogPath() const;
 	static QString webPageVersion();
 	void debugLog(const QString &line, bool force = false);
