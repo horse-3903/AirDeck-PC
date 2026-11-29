@@ -191,6 +191,7 @@ body.nintendo .ico.ns { display: inline-block; }
 #badge[data-st="ok"] #sIcon { color: var(--ok); }
 #badge[data-st="wait"] #sIcon { color: var(--warn); }
 #badge[data-st="bad"] #sIcon { color: var(--bad); }
+#slotText small { display: block; font-size: .55em; line-height: 1; font-weight: 500; color: var(--muted); }
 #badge .bsep { width: 1px; height: calc(3.6 * var(--u)); background: var(--border); flex: none; }
 .sico.spin { animation: sspin .9s linear infinite; }
 @keyframes sspin { to { transform: rotate(360deg); } }
@@ -219,9 +220,9 @@ body.editing #edfx { display: block; }
 .edgrp { position: absolute; border: max(1px, calc(.14 * var(--u))) solid rgba(128, 128, 128, .45); border-radius: calc(3 * var(--u)); pointer-events: none; }
 .edgrp.selg { border: 2px solid var(--fg); opacity: 1; }
 .edguide { position: absolute; background: var(--fg); opacity: .8; pointer-events: none; }
-.zone { position: absolute; left: calc((1 - var(--aw, 1)) * 50%); top: calc((1 - var(--ah, 1)) * 50%); width: calc(var(--aw, 1) * 100%); height: calc(var(--ah, 1) * 100%); border-radius: calc(var(--ar, 1) * 50%); display: none; }
+.zone { position: absolute; left: calc((1 - var(--aw, 1)) * 50%); top: calc((1 - var(--ah, 1)) * 50%); width: calc(var(--aw, 1) * 100%); height: calc(var(--ah, 1) * 100%); border-radius: calc(var(--ar, 0.3) * 50%); display: none; }
 .stick.zoned .zone { display: block; }
-.stick.float::after, body.editing.showareas .stick::after, body.editing .stick.edsel::after { content: ""; position: absolute; left: calc((1 - var(--aw, 1)) * 50%); top: calc((1 - var(--ah, 1)) * 50%); width: calc(var(--aw, 1) * 100%); height: calc(var(--ah, 1) * 100%); border-radius: calc(var(--ar, 1) * 50%); border: max(1px, calc(.14 * var(--u))) solid var(--muted); opacity: .35; pointer-events: none; }
+.stick.float::after, body.editing.showareas .stick::after, body.editing .stick.edsel::after { content: ""; position: absolute; left: calc((1 - var(--aw, 1)) * 50%); top: calc((1 - var(--ah, 1)) * 50%); width: calc(var(--aw, 1) * 100%); height: calc(var(--ah, 1) * 100%); border-radius: calc(var(--ar, 0.3) * 50%); border: max(1px, calc(.14 * var(--u))) dotted var(--muted); opacity: .22; pointer-events: none; }
 body.editing .stick.edsel::after { opacity: .8; border-color: var(--fg); }
 body.editing .stick::after { display: none; }
 body.editing.showareas .stick::after, body.editing .stick.edsel::after { display: block; }
@@ -767,7 +768,7 @@ body.edsideL #edpanel .edbody { left: 12px; }
   <div class="cicon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v4M15 3v4M7 7h10v4a5 5 0 0 1-10 0V7zM12 16v5"/><path d="M3 3l18 18"/></svg></div>
   <div class="ctitle">Disconnect controller?</div>
   <div class="ctext">Your PC will stop receiving controller input until you reconnect.</div>
-  <div class="cbtns"><button class="cbtn" id="confirmNo">Cancel</button><button class="cbtn danger" id="confirmYes">Confirm</button></div>
+  <div class="cbtns"><button class="cbtn" id="confirmNo">Cancel</button><button class="cbtn danger" id="confirmYes">Disconnect</button></div>
 </div></div>
 
 <div id="sheetWrap"><div id="sheet">
@@ -809,7 +810,7 @@ body.edsideL #edpanel .edbody { left: 12px; }
             <i class="t"><span class="nsl">X</span></i><i class="l"><span class="nsl">Y</span></i><i class="r"><span class="nsl">A</span></i><i class="b"><span class="nsl">B</span></i>
           </div><span>Joy-Con</span></div>
         </div>
-        <div class="row" id="themeRow"><span>Colour scheme<span class="hint">Light, dark or follow the device.</span></span><select id="themeSel" class="sel"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div>
+        <div class="row" id="themeRow"><span>Colour scheme</span><select id="themeSel" class="sel"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div>
         <div class="gen" data-g="appearance"></div>
       </div>
 
@@ -1006,9 +1007,13 @@ body.edsideL #edpanel .edbody { left: 12px; }
     renderSlot(); updateMedia(st);
   }
   var SLOT_COLORS = ["#E5484D", "#3E8EF7", "#F5C518", "#30A46C", "#F97316", "#A855F7", "#14B8A6", "#EC4899"];
+  // The six digit code from the QR code's address, or one typed in when the PC refused without it
+  try { var qCode = new URLSearchParams(location.search).get("c"); if (qCode) sessionStorage.setItem("vgp-code", qCode); } catch (e) {}
+  function joinCode() { try { return sessionStorage.getItem("vgp-code") || ""; } catch (e) { return ""; } }
+  var latMs = null;
   function renderSlot() {
     var on = slot && connKind === "ok", c = on ? SLOT_COLORS[slot - 1] : "";
-    $("slotText").textContent = on ? "P" + slot : "\u2014";
+    $("slotText").innerHTML = on ? "P" + slot + (latMs !== null ? "<small>" + latMs + " ms</small>" : "") : "\u2014";
     $("slotText").style.color = c;
     if (c) document.documentElement.style.setProperty("--slotc", c);
     document.documentElement.classList.toggle("glow", !!c && settings.glow === "on");
@@ -1023,7 +1028,7 @@ body.edsideL #edpanel .edbody { left: 12px; }
     ws.onopen = function () {
       if (mine !== ws) return;
       slot = 0; renderSlot();
-      mine.send(JSON.stringify({ t: "hello", name: settings.name, model: guessModel() }));
+      mine.send(JSON.stringify({ t: "hello", name: settings.name, model: guessModel(), code: joinCode() }));
       sentName = settings.name;
       setStatus("wait", "Waiting for the PC");
       dirty = true;
@@ -1035,12 +1040,23 @@ body.edsideL #edpanel .edbody { left: 12px; }
         location.replace(location.pathname + "?v=" + m.v);
         return;
       }
+      if (m.t === "lat") { latMs = Math.round(+m.ms); renderSlot(); return; }
       if (m.t === "ping") { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: "pong", id: m.id })); return; }
       if (m.t === "rumble") { setRumble(m.l | 0, m.s | 0); return; }
       if (m.t === "slot") { lostAt = 0; everOk = true; slot = m.n | 0; renderSlot(); buzz(80, "conn"); setStatus("ok", "P" + slot, "Connected as controller " + slot); }
       else if (m.t === "refused") {
         wantConnection = true; refusedUntil = Date.now() + 5000;
         setStatus("bad", m.why || "Refused by the PC"); toast(m.why || "Refused by the PC");
+        if (/join code/i.test(m.why || "")) {
+          wantConnection = false; latMs = null;
+          dialog({ title: "Enter the join code", text: "It is shown on the PC.", input: true, yes: "Join",
+            onYes: function (v) {
+              var c = v.text.replace(/\D/g, "");
+              if (c.length !== 6) return "Enter the six digit code";
+              try { sessionStorage.setItem("vgp-code", c); } catch (e) {}
+              reconnect();
+            } });
+        }
       }
     };
     ws.onclose = function () {
@@ -1133,7 +1149,7 @@ body.edsideL #edpanel .edbody { left: 12px; }
     try { ws.send(JSON.stringify(msg)); } catch (e) { return; }
     lastSend = now; dirty = (pendUp !== 0);
     if (settings.name !== sentName) {
-      ws.send(JSON.stringify({ t: "hello", name: settings.name, model: guessModel() })); sentName = settings.name;
+      ws.send(JSON.stringify({ t: "hello", name: settings.name, model: guessModel(), code: joinCode() })); sentName = settings.name;
     }
   }
   // Send as soon as something changes instead of waiting for the next timer tick
@@ -1488,7 +1504,7 @@ body.edsideL #edpanel .edbody { left: 12px; }
     document.body.classList.toggle("nintendo", settings.style === "ns");
     document.querySelectorAll("#styleSeg .stylecard").forEach(function (d) { d.classList.toggle("picked", d.dataset.v === settings.style); });
     document.body.classList.toggle("novib", settings.vib !== "on");
-    $("fsHint").textContent = isIOS ? "iPhone: Share, then Add to Home Screen" : "Hide or show browser interface";
+    $("fsHint").textContent = isIOS ? "iPhone: Share, then Add to Home Screen" : "";
     $("fsLabel").textContent = document.fullscreenElement ? "Exit fullscreen" : "Enter fullscreen";
     $("l2").updateZones(); $("r2").updateZones();
     syncRows(); applyEffects();
@@ -1530,58 +1546,58 @@ body.edsideL #edpanel .edbody { left: 12px; }
   var SPECS = {
     appearance: [
       { k: "opacity", t: "Control opacity", min: 20, max: 100, step: 1, u: "%" },
-      { k: "glow", t: "Edge glow", h: "Player-coloured screen edges", sw: 1 },
+      { k: "glow", t: "Edge glow", sw: 1 },
       { k: "glowStrength", t: "Glow strength", min: 10, max: 200, step: 5, u: "%", sub: 1, off: function () { return settings.glow !== "on"; } },
-      { k: "ring", t: "Stick ring", h: "Show the ring a stick moves inside.", sw: 1 },
-      { k: "size", t: "Control size", h: "Scales every control. Set individual sizes in the layout editor.", min: 70, max: 130, step: 5, u: "%" }
+      { k: "ring", t: "Stick ring", sw: 1 },
+      { k: "size", t: "Control size", min: 70, max: 130, step: 5, u: "%" }
     ],
     sticks: [
-      { k: "tilt", t: "Tilt steering", h: "Tilt the phone like a steering wheel to move a stick sideways. That stick is hidden while it is on. It calibrates when you switch it on.", opts: [["off", "Off"], ["left", "Left stick"], ["right", "Right stick"]], after: function () { tiltChanged(); } },
-      { k: "tiltRange", t: "Tilt range", h: "Degrees of tilt for full lock.", min: 15, max: 60, step: 1, u: "\u00B0", sub: 1, when: function () { return sv("tilt") !== "off"; } },
-      { k: "tiltDead", t: "Tilt dead zone", h: "Ignore small tilts around the middle.", min: 0, max: 15, step: 1, u: "\u00B0", sub: 1, when: function () { return sv("tilt") !== "off"; } },
+      { k: "tilt", t: "Tilt steering", h: "Replaces and hides the selected stick. Calibrates when enabled.", opts: [["off", "Off"], ["left", "Left stick"], ["right", "Right stick"]], after: function () { tiltChanged(); } },
+      { k: "tiltRange", t: "Tilt range", min: 15, max: 60, step: 1, u: "\u00B0", sub: 1, when: function () { return sv("tilt") !== "off"; } },
+      { k: "tiltDead", t: "Tilt dead zone", min: 0, max: 15, step: 1, u: "\u00B0", sub: 1, when: function () { return sv("tilt") !== "off"; } },
       { k: "tiltInvert", t: "Invert tilt", sw: 1, sub: 1, when: function () { return sv("tilt") !== "off"; } },
-      { rc: 1, caps: ["Even", "Gentle near straight", "Quick turn-in", "Your own"], inL: "Tilt input", outL: "Steering output", k: "tcurve", kp: "tcurveP", t: "Tilt response curve", h: "How the turn of the phone maps to steering.", sub: 1, when: function () { return sv("tilt") !== "off"; } },
-      { t: "Calibrate tilt", h: "Hold the phone in the position that should be straight, then tap.", btn: "Calibrate", sub: 1, fn: function () { tiltCalibrate(); }, when: function () { return sv("tilt") !== "off"; } },
-      { k: "stickL", t: "Left stick position", h: "Fixed stays where the layout puts it. Floating appears under your thumb inside its area.", opts: [["fixed", "Fixed"], ["floating", "Floating"]], when: function () { return sv("tilt") !== "left"; } },
+      { rc: 1, caps: ["Even", "Gentle near straight", "Quick turn-in", "Your own"], inL: "Tilt input", outL: "Steering output", k: "tcurve", kp: "tcurveP", t: "Tilt response curve", sub: 1, when: function () { return sv("tilt") !== "off"; } },
+      { t: "Calibrate tilt", h: "Hold the phone at your neutral angle, then tap.", btn: "Calibrate", sub: 1, fn: function () { tiltCalibrate(); }, when: function () { return sv("tilt") !== "off"; } },
+      { k: "stickL", t: "Left stick position", h: "Floating places the stick under your thumb within its touch area.", opts: [["fixed", "Fixed"], ["floating", "Floating"]], when: function () { return sv("tilt") !== "left"; } },
       { k: "stickR", t: "Right stick position", opts: [["fixed", "Fixed"], ["floating", "Floating"]], when: function () { return sv("tilt") !== "right"; } },
-      { k: "snap", t: "Snap stick to touch", h: "Touching inside a stick's touch area moves it there. Set the area in the layout editor. Turn off to drag from the stick cap only.", sw: 1 },
-      { k: "dead", t: "Dead zone", h: "Ignore small movements near the centre of a stick.", min: 0, max: 40, step: 1, u: "%" },
-      { k: "sens", t: "Sensitivity", h: "Above 100% reaches full tilt before the edge of the stick.", min: 50, max: 150, step: 1, u: "%" },
-      { rc: 1, caps: ["Balanced", "Fine aiming", "Fast turning", "Your own"], usage: 1, ukey: "stick", useL: "stick usage", inL: "Stick input", outL: "Stick output", k: "curve", kp: "curveP", t: "Response curve", h: "How far a push turns into movement. Precise is finer near the centre, Quick reaches full speed sooner." },
-      { k: "click", t: "Hold to click a stick", h: "Holding a stick still presses it like L3 or R3.", sw: 1 },
+      { k: "snap", t: "Snap stick to touch", h: "On: touch within the stick's area. Off: drag from its cap.", sw: 1 },
+      { k: "dead", t: "Dead zone", min: 0, max: 40, step: 1, u: "%" },
+      { k: "sens", t: "Sensitivity", min: 50, max: 150, step: 1, u: "%" },
+      { rc: 1, caps: ["Balanced", "Fine aiming", "Fast turning", "Your own"], usage: 1, ukey: "stick", useL: "stick usage", inL: "Stick input", outL: "Stick output", k: "curve", kp: "curveP", t: "Response curve", h: "Precise softens small movements. Quick gives more output sooner." },
+      { k: "click", t: "Hold to click a stick", h: "Hold the stick still to press L3 or R3.", sw: 1 },
       { k: "clickMs", t: "Hold time", min: 200, max: 1500, step: 50, u: " ms", sub: 1, off: function () { return sv("click") !== "on"; } },
       { k: "invL", t: "Invert left stick vertical", sw: 1, when: function () { return sv("tilt") !== "left"; } },
       { k: "invR", t: "Invert right stick vertical", sw: 1, when: function () { return sv("tilt") !== "right"; } }
     ],
     dpad: [
-      { k: "dpadSingle", bk: "dpad", t: "One direction at a time", h: "Hold a single direction with no diagonals. Off lets you hold several at once, including diagonals and with two fingers.", sw: 1,
+      { k: "dpadSingle", bk: "dpad", t: "One direction at a time", sw: 1,
         view: function (v) { return v === "single" ? "on" : "off"; }, wrap: function (v) { return v === "on" ? "single" : "multi"; } },
-      { k: "diag", t: "Diagonal zone", h: "How far towards a corner a thumb must go to hold two directions. Lower makes diagonals easier.", min: 20, max: 60, step: 1, u: "%", off: function () { return sv("dpad") === "single"; } }
+      { k: "diag", t: "Diagonal zone", h: "Lower values make diagonals easier.", min: 20, max: 60, step: 1, u: "%", off: function () { return sv("dpad") === "single"; } }
     ],
     triggers: [
-      { k: "trigL", t: "Left trigger input", h: "Button: on or off. Drag: pull harder by dragging up. Gradient: starts at your touch position, then follows your drag.",
+      { k: "trigL", t: "Left trigger input", h: "Button: on/off. Drag: slide up to pull. Gradient: touch position sets the initial pull; then drag.",
         opts: [["digital", "Button"], ["drag", "Drag"], ["zones", "Gradient"]] },
       { k: "trigR", t: "Right trigger input", opts: [["digital", "Button"], ["drag", "Drag"], ["zones", "Gradient"]] },
-      { k: "detent", t: "Trigger click points", h: "A haptic click as an analog trigger passes a set point, in both directions. Turn on Analog triggers under Haptics first.", opts: [["off", "Off"], ["ticks", "Light ticks"], ["half", "At 50%"], ["full", "At full pull"]] },
-      { rc: 1, caps: ["Even", "Light start", "Quick start", "Your own"], usage: 1, ukey: "trig", useL: "trigger usage", inL: "Trigger input", outL: "Trigger output", k: "rcurve", kp: "rcurveP", t: "Trigger response curve", h: "How far a pull turns into trigger output.", when: function () { return sv("trigL") !== "digital" || sv("trigR") !== "digital"; } }
+      { k: "detent", t: "Trigger click points", h: "Vibrate when crossing a point. Requires Haptics > Analog triggers.", opts: [["off", "Off"], ["ticks", "Light ticks"], ["half", "At 50%"], ["full", "At full pull"]] },
+      { rc: 1, caps: ["Even", "Light start", "Quick start", "Your own"], usage: 1, ukey: "trig", useL: "trigger usage", inL: "Trigger input", outL: "Trigger output", k: "rcurve", kp: "rcurveP", t: "Trigger response curve", when: function () { return sv("trigL") !== "digital" || sv("trigR") !== "digital"; } }
     ],
     haptics: [
-      { k: "rumble", t: "Game vibration", h: "Vibrate when the game rumbles this controller.", sw: 1 },
-      { k: "vib", t: "Haptic feedback", h: "Vibrate when a control is pressed.", sw: 1 },
+      { k: "rumble", t: "Game vibration", sw: 1 },
+      { k: "vib", t: "Haptic feedback", sw: 1 },
       { k: "vibMs", t: "Length", min: 5, max: 80, step: 5, u: " ms", sub: 1, off: function () { return settings.vib !== "on"; } },
       { k: "vibPress", t: "Button presses", sw: 1, sub: 1, off: function () { return settings.vib !== "on"; } },
       { k: "vibTrig", t: "Analog triggers", sw: 1, sub: 1, off: function () { return settings.vib !== "on"; } },
-      { k: "vibConn", t: "Connection feedback", h: "Vibrate when the controller connects or disconnects.", sw: 1, sub: 1, off: function () { return settings.vib !== "on"; } },
+      { k: "vibConn", t: "Connection feedback", sw: 1, sub: 1, off: function () { return settings.vib !== "on"; } },
       { t: "Try it", btn: "Try it", sub: 1, fn: function () { buzz(0, "test"); }, off: function () { return settings.vib !== "on"; } }
     ],
     display: [
-      { k: "awake", t: "Keep screen awake", h: "Prevent automatic screen lock", sw: 1, after: function () { wakeToggle(); } },
-      { k: "dim", t: "Dim when idle", h: "Lower the brightness after a pause to save battery. Touch to wake.", min: 0, max: 300, step: 15, u: " s", zero: "Off" }
+      { k: "awake", t: "Keep screen awake", sw: 1, after: function () { wakeToggle(); } },
+      { k: "dim", t: "Dim when idle", min: 0, max: 300, step: 15, u: " s", zero: "Off" }
     ],
     connection: [
-      { k: "reconnect", t: "Reconnect automatically", h: "Keeps trying when the connection drops.", sw: 1 },
+      { k: "reconnect", t: "Reconnect automatically", sw: 1 },
       { k: "reconnectS", t: "Keep trying for", min: 10, max: 600, step: 10, u: " s", sub: 1, off: function () { return settings.reconnect !== "on"; } },
-      { k: "confirm", t: "Confirm before disconnecting", h: "Ask first when you tap the connection badge.", sw: 1 }
+      { k: "confirm", t: "Confirm before disconnecting", sw: 1 }
     ]
   };
   var rowEls = [];
@@ -1888,8 +1904,8 @@ body.edsideL #edpanel .edbody { left: 12px; }
     scopeBars.forEach(function (b) {
       b.el.querySelectorAll("button").forEach(function (x) { x.classList.toggle("cur", x.dataset.s === scope); });
       b.el.querySelector('button[data-s="layout"]').textContent = "This layout";
-      b.el.querySelector(".scopehint").textContent = scope === "layout" ? "Overrides the global defaults for " + layoutName() + " only. Other layouts are unaffected. Reset puts a row back to the global default."
-        : "Applies to every layout unless one overrides it. Active layout: " + layoutName() + ".";
+      b.el.querySelector(".scopehint").textContent = scope === "layout" ? "Applies only to " + layoutName() + "."
+        : "Applies to all layouts unless overridden.";
     });
   }
   function syncRows() {
@@ -1964,10 +1980,8 @@ body.edsideL #edpanel .edbody { left: 12px; }
     if (!wantConnection) reconnect();
     else if (connKind === "ok") {
       releaseAll(true);
-      showMenu($("badge"), [
-        { label: "Connected as " + $("slotText").textContent, disabled: true, fn: function () {} },
-        { label: "Disconnect", warn: true, fn: function () { disconnect(); toast("Disconnected. Tap the status to reconnect."); } }
-      ]);
+      if (settings.confirm === "on") $("confirmWrap").classList.add("open");
+      else { disconnect(); toast("Disconnected. Tap the status to reconnect."); }
     }
     else { disconnect(); toast("Disconnected. Tap the status to reconnect."); }
   });
@@ -2018,7 +2032,7 @@ body.edsideL #edpanel .edbody { left: 12px; }
   var TRIG_KEY = { LEFT_TRIGGER: "trigL", RIGHT_TRIGGER: "trigR" };
   var TRIG_NAMES = ["DIGITAL", "SLIDE", "DRAG", "ZONES", "RAMP", "FORCE", "TILT"];
   function mk(id, scale, ox, oy, anchor) {
-    return { component: id, visible: true, scale: scale, widthScale: 1, heightScale: 1, offsetX: ox, offsetY: oy, anchor: anchor, triggerMode: "DIGITAL", stickMode: "FIXED", areaW: 0, areaH: 0, areaRound: 1 };
+    return { component: id, visible: true, scale: scale, widthScale: 1, heightScale: 1, offsetX: ox, offsetY: oy, anchor: anchor, triggerMode: "DIGITAL", stickMode: "FIXED", areaW: 0, areaH: 0, areaRound: 0.3 };
   }
   var DEFAULTS = {
     LEFT_ANALOG_STICK: mk("LEFT_ANALOG_STICK", 0.96, 0.176, 0.068, "CENTER_LEFT"),

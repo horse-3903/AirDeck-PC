@@ -245,6 +245,10 @@ void ShotRunner::start()
 	schedule([this] { resizeWindow(960, 760); });
 	schedule([this] {
 		saveWindow("19-server-vigem-waiting-tall");
+		resizeWindow(1200, 760);
+	});
+	schedule([this] {
+		saveWindow("19b-server-default-size");
 		resizeWindow(960, 540);
 	});
 	schedule([this] { click(button(QStringLiteral("Back to Home"))); });

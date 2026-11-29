@@ -83,6 +83,10 @@ class Server : public QWidget
 		float lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
 		// Waiting for the person at the PC to approve this device
 		bool pending = false;
+		// A join code is required, so the device is not admitted until its first message carries the right one
+		bool awaitingHello = false;
+		// Set for a phone that came in over Bluetooth, which reaches the server from this PC: the line the relay sent
+		QString viaKey;
 		// When anything last arrived from this device, so one that goes silent can be dropped
 		qint64 lastHeardNs = 0;
 		// Round-trip time: the server pings, the device answers with the same number
@@ -101,7 +105,9 @@ class Server : public QWidget
 		QLabel *state = nullptr;
 		QPushButton *test = nullptr;
 		QPushButton *disconnect = nullptr;
-		QPushButton *padStyle = nullptr;
+		QWidget *padStyle = nullptr;
+		QPushButton *padXbox = nullptr;
+		QPushButton *padPs = nullptr;
 		QLabel *ip = nullptr;
 		QLabel *input = nullptr;
 		QLabel *deviceIcon = nullptr;
@@ -187,7 +193,7 @@ class Server : public QWidget
 	bool padStyleIsPlayStation() const;
 	// Which kind of pad a device gets: its own choice if it has one, otherwise the default from Preferences
 	bool padStyleFor(const Client &client) const;
-	bool anyXboxOverride() const;
+	int xboxControllersInUse(const Client *except) const;
 	QString deviceStyleKey(const Client &client) const;
 	// Switches the controller in a slot between an Xbox 360 and a DualShock 4 and remembers the choice for that device
 	void changePadStyle(int slot);
@@ -196,6 +202,33 @@ class Server : public QWidget
 	void debugLog(const QString &line, bool force = false);
 	QString deviceKey(const Client &client) const;
 	bool testMode = false;
+	// The Connect device page: a join code and one card with a QR code per usable address
+	struct ConnectCard
+	{
+		QFrame *card = nullptr;
+		QLabel *title = nullptr;
+		QLabel *sub = nullptr;
+		QLabel *qr = nullptr;
+		QLabel *url = nullptr;
+		QPushButton *copy = nullptr;
+		QString address;
+		QImage image;
+		bool horizontal = false;
+	};
+	std::vector<ConnectCard> connectCards;
+	std::vector<QFrame *> connectExtraCards;
+	QGridLayout *connectGrid = nullptr;
+	QWidget *connectHost = nullptr;
+	void relayoutConnectGrid();
+	QWidget *connectPageWidget = nullptr;
+	QLabel *joinCodeLabel = nullptr;
+	QString joinCode;
+	bool codeRequired() const;
+	// Approves and activates a device that has passed the checks, then tells it its controller number
+	void admit(Client &client, bool keepServing);
+	void checkNativeHello(Client &client);
+	QString connectUrl(const QString &address) const;
+	void refreshConnectCards();
 	bool userPickedTab = false;
 	std::vector<QLabel *> qrLabels;
 	QStringList qrAddresses;

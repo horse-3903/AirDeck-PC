@@ -104,6 +104,16 @@ Preferences::Preferences(QWidget *parent) : QWidget(parent), ui(new Ui::Preferen
 		approve->setToolTip(tr("A prompt appears on this PC the first time an address connects. Choose Always allow to remember it."));
 		ui->generalTabLayout->insertWidget(ui->generalTabLayout->indexOf(ui->executorGroup), approve);
 		approve->setChecked(SettingsSingleton::instance().qsettings()->value("server/require_approval", false).toBool());
+		auto *bluetooth = new QCheckBox(tr("Allow connections over Bluetooth"), this);
+		bluetooth->setObjectName("bluetoothCheck");
+		bluetooth->setToolTip(tr("A phone paired with this PC can connect over Bluetooth. Slower and less steady than Wi-Fi or USB. Applies the next time the server starts."));
+		ui->generalTabLayout->insertWidget(ui->generalTabLayout->indexOf(ui->executorGroup), bluetooth);
+		bluetooth->setChecked(SettingsSingleton::instance().qsettings()->value("server/bluetooth", false).toBool());
+		auto *code = new QCheckBox(tr("Require a join code"), this);
+		code->setObjectName("requireCodeCheck");
+		code->setToolTip(tr("Shows a six digit code on the Connect device page. The QR codes include it, and devices that type the address must enter it."));
+		ui->generalTabLayout->insertWidget(ui->generalTabLayout->indexOf(ui->executorGroup), code);
+		code->setChecked(SettingsSingleton::instance().qsettings()->value("server/require_code", true).toBool());
 		auto *forget = new QPushButton(tr("Forget approved devices"), this);
 		forget->setObjectName("forgetApprovedButton");
 		forget->setMaximumWidth(220);
@@ -211,7 +221,7 @@ Preferences::Preferences(QWidget *parent) : QWidget(parent), ui(new Ui::Preferen
 		vigemRadio->setObjectName("vigemExecutorRadio");
 		ui->executorLayout->insertWidget(0, vigemRadio);
 		ui->executorLayout->insertWidget(
-			1, makeHint(tr("Recommended for most games. Each phone is a real controller that games see as an Xbox 360 or a PlayStation pad. Needs the ViGEmBus driver.")));
+			1, makeHint(tr("Needs the ViGEmBus driver.")));
 		connect(vigemRadio, &QRadioButton::toggled, this, &Preferences::executor_type_changed);
 		{
 			// Which controller games think they see
@@ -231,7 +241,7 @@ Preferences::Preferences(QWidget *parent) : QWidget(parent), ui(new Ui::Preferen
 			rowLayout->addWidget(style);
 			rowLayout->addStretch();
 			ui->executorLayout->insertWidget(2, row);
-			ui->executorLayout->insertWidget(3, makeHint(tr("Games with PlayStation support show PlayStation button prompts. XInput-only games may not see a PlayStation pad.")));
+			ui->executorLayout->insertWidget(3, makeHint(tr("XInput-only games may not see a DualShock 4.")));
 			style->setEnabled(vigemRadio->isChecked());
 			connect(vigemRadio, &QRadioButton::toggled, style, &QWidget::setEnabled);
 		}
@@ -247,7 +257,7 @@ Preferences::Preferences(QWidget *parent) : QWidget(parent), ui(new Ui::Preferen
 		ui->executorNotesLabel->setParent(card);
 		ui->executorNotesLabel->setMinimumHeight(130);
 		cardLayout->addWidget(ui->executorNotesLabel);
-		ui->executorLayout->addWidget(card);
+		card->hide();
 	}
 
 	setup_profile_management();
@@ -304,6 +314,10 @@ Preferences::Preferences(QWidget *parent) : QWidget(parent), ui(new Ui::Preferen
 			settings.qsettings()->setValue("server/multi_controller", several->isChecked());
 		if (auto *approve = findChild<QCheckBox *>("requireApprovalCheck"))
 			settings.qsettings()->setValue("server/require_approval", approve->isChecked());
+		if (auto *code = findChild<QCheckBox *>("requireCodeCheck"))
+			settings.qsettings()->setValue("server/require_code", code->isChecked());
+		if (auto *bluetooth = findChild<QCheckBox *>("bluetoothCheck"))
+			settings.qsettings()->setValue("server/bluetooth", bluetooth->isChecked());
 		if (auto *style = findChild<QComboBox *>("padStyleCombo"))
 			settings.qsettings()->setValue("server/pad_style", style->currentData().toString());
 		if (auto *admin = findChild<QCheckBox *>("runAsAdminCheck"))
@@ -734,6 +748,12 @@ void Preferences::restore_defaults()
 	if (auto *style = findChild<QComboBox *>("padStyleCombo"))
 		style->setCurrentIndex(0);
 	settings.qsettings()->setValue("server/pad_style", "xbox");
+	if (auto *bluetooth = findChild<QCheckBox *>("bluetoothCheck"))
+		bluetooth->setChecked(false);
+	settings.qsettings()->setValue("server/bluetooth", false);
+	if (auto *code = findChild<QCheckBox *>("requireCodeCheck"))
+		code->setChecked(true);
+	settings.qsettings()->setValue("server/require_code", true);
 	if (auto *approve = findChild<QCheckBox *>("requireApprovalCheck"))
 		approve->setChecked(false);
 	settings.qsettings()->setValue("server/require_approval", false);

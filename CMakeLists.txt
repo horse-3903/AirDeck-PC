@@ -1,6 +1,6 @@
 ﻿cmake_minimum_required(VERSION 3.19)
 
-set(APP_VERSION 0.6.0)
+set(APP_VERSION 0.7.0)
 add_definitions(-DAPP_VERSION="${APP_VERSION}")
 if(WIN32)
     add_definitions(-DNOMINMAX)
@@ -113,6 +113,8 @@ set(PROJECT_SOURCES
     src/platform/padcleanup.hpp
     src/platform/adapterinfo.cpp
     src/platform/adapterinfo.hpp
+    src/platform/bluetoothlink.cpp
+    src/platform/bluetoothlink.hpp
     src/debuglog.cpp
     src/debuglog.hpp
     src/ui/toastpopup.hpp

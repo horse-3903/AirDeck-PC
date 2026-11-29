@@ -123,6 +123,8 @@ Stored in `AirDeck.ini` next to the executable. Most are in Preferences.
 | `server/multi_controller` | `false` | Lets one device hold several controllers. |
 | `server/pad_style` | `xbox` | Virtual controller type in ViGEm mode: `xbox` or `playstation`. |
 | `server/require_approval` | `false` | Asks on the PC before a new device connects. |
+| `server/require_code` | `true` | Devices must send the six digit join code. |
+| `server/bluetooth` | `false` | Advertises a Bluetooth service for paired Android phones. |
 | `server/trusted_devices` | empty | Addresses approved with Always allow. |
 | `app/run_as_admin` | `false` | Starts elevated, so pad cleanup never prompts. |
 | `mouse_setting/mouse_sensitivity` | `100` | Pointer speed in keyboard and mouse mode. |

@@ -3,6 +3,7 @@
 
 #include "../../third-party-libs/QR-Code-generator/cpp/qrcodegen.hpp"
 #include "../platform/adapterinfo.hpp"
+#include "../platform/bluetoothlink.hpp"
 #include "../platform/elevation.hpp"
 #include "../ui/glyphs.hpp"
 #include "../ui/slotcolors.hpp"
@@ -10,9 +11,13 @@
 #include "ui_server.h"
 
 #include <QPointer>
+#include <QRandomGenerator>
+#include <QScrollArea>
 #include "../platform/padcleanup.hpp"
 #include <QApplication>
 #include <QDateTime>
+#include <QDesktopServices>
+#include <QUrl>
 #include <QDir>
 #include <QStandardPaths>
 #include <QTextStream>
@@ -237,6 +242,7 @@ Server::Server(QWidget *parent) : QWidget(parent), ui(new Ui::Server)
 	// Two views on one page: Controllers (who is connected, test inputs) and Connect device (QR, address)
 	{
 		auto *connectPage = new QWidget(this);
+		connectPageWidget = connectPage;
 		auto *connectLayout = new QHBoxLayout(connectPage);
 		connectLayout->setContentsMargins(0, 0, 0, 0);
 		connectLayout->setSpacing(16);
@@ -373,26 +379,58 @@ Server::Server(QWidget *parent) : QWidget(parent), ui(new Ui::Server)
 			detailsLayout->addItem(card.padSpacer);
 			detailsLayout->addWidget(card.test);
 
-			card.padStyle = new QPushButton(card.details);
-			card.padStyle->setCursor(Qt::PointingHandCursor);
-			card.padStyle->setMinimumHeight(30);
-			card.padStyle->setStyleSheet("QPushButton { color: #D8D8DE; border: 1px solid #34343A; border-radius: 4px; background: transparent; } "
-										 "QPushButton:hover { background: #1E1E22; border-color: #6A6A72; } "
-										 "QPushButton:pressed { background: #141416; }");
+			card.padStyle = new QWidget(card.details);
+			{
+				auto *row = new QHBoxLayout(card.padStyle);
+				row->setContentsMargins(0, 0, 0, 0);
+				row->setSpacing(0);
+				const QString segment = "QPushButton { color: #B8B8C0; border: 1px solid #34343A; background: transparent; padding: 1px 6px; font-size: 8.5pt; } "
+										"QPushButton:hover { background: #1E1E22; } "
+										"QPushButton:checked { background: #F5F5F5; color: #000000; border-color: #F5F5F5; } "
+										"QPushButton:disabled { color: #5A5A60; background: transparent; }";
+				card.padXbox = new QPushButton(tr("Xbox 360"), card.padStyle);
+				card.padPs = new QPushButton(tr("DualShock 4"), card.padStyle);
+				for (QPushButton *button : {card.padXbox, card.padPs})
+				{
+					button->setCheckable(true);
+					button->setCursor(Qt::PointingHandCursor);
+					button->setMinimumHeight(24);
+					button->setStyleSheet(segment);
+					row->addWidget(button);
+				}
+				card.padXbox->setStyleSheet(segment + "QPushButton { border-top-left-radius: 4px; border-bottom-left-radius: 4px; }");
+				card.padPs->setStyleSheet(segment + "QPushButton { border-top-right-radius: 4px; border-bottom-right-radius: 4px; border-left: none; }");
+			}
 			card.padStyle->hide();
-			connect(card.padStyle, &QPushButton::clicked, this, [this, i]() { changePadStyle(i + 1); });
-			detailsLayout->addWidget(card.padStyle);
-
+			connect(card.padXbox, &QPushButton::clicked, this, [this, i]() {
+				for (const auto &c : clients)
+					if (c->active && c->slot == i + 1 && c->ds4)
+						changePadStyle(i + 1);
+				updateSlots();
+			});
+			connect(card.padPs, &QPushButton::clicked, this, [this, i]() {
+				for (const auto &c : clients)
+					if (c->active && c->slot == i + 1 && !c->ds4)
+						changePadStyle(i + 1);
+				updateSlots();
+			});
 			card.disconnect = new QPushButton(tr("Disconnect"), card.details);
 			card.disconnect->setCursor(Qt::PointingHandCursor);
-			card.disconnect->setMinimumHeight(34);
+			card.disconnect->setMinimumHeight(28);
 			card.disconnect->setStyleSheet("QPushButton { color: #E5484D; border: 1px solid #5A2A2D; border-radius: 4px; background: transparent; } "
 										   "QPushButton:hover { background: #2A1517; border-color: #E5484D; } "
 										   "QPushButton:pressed { background: #1C0E10; }");
 			card.disconnect->hide();
 			const int slotNumber = i + 1;
 			connect(card.disconnect, &QPushButton::clicked, this, [this, slotNumber]() { disconnectSlot(slotNumber); });
-			detailsLayout->addWidget(card.disconnect);
+			// The pad type switch and the disconnect button share one row so the card stays short
+			auto *bottomRow = new QWidget(card.details);
+			auto *bottomLayout = new QHBoxLayout(bottomRow);
+			bottomLayout->setContentsMargins(0, 0, 0, 0);
+			bottomLayout->setSpacing(6);
+			bottomLayout->addWidget(card.padStyle, 5);
+			bottomLayout->addWidget(card.disconnect, 3);
+			detailsLayout->addWidget(bottomRow);
 
 			QSizePolicy keep = card.details->sizePolicy();
 			keep.setRetainSizeWhenHidden(true);
@@ -524,6 +562,7 @@ Server::Server(QWidget *parent) : QWidget(parent), ui(new Ui::Server)
 
 Server::~Server()
 {
+	BluetoothLink::stop();
 	// IMPORTANT: clientConnection should not be accessed when the server is closed
 	for (auto &client : clients)
 	{
@@ -640,9 +679,9 @@ void Server::initServer()
 	// it is a physical card, and the bus the device sits on. Names are only shown, never matched.
 	struct AddressKind
 	{
-		QString label;
-		QString tip;
-		int rank; // lower is shown first and the first is recommended
+		QString label; // what kind of connection, in plain words
+		QString sub;   // the adapter's own name
+		int rank;      // lower is shown first and the first is recommended; above 25 is not for phones
 	};
 	const QHash<QString, AdapterInfo> infos = adapterInfoByAddress();
 	QHash<QString, QNetworkInterface> owners;
@@ -660,28 +699,20 @@ void Server::initServer()
 		if (info.known)
 		{
 			if (info.bus == QLatin1String("BTH"))
-				return AddressKind{tr("%1 (Bluetooth network)").arg(name), tr("Only for a phone paired over Bluetooth tethering. Slower than Wi-Fi."), 25};
+				return AddressKind{tr("Bluetooth network"), name, 20};
 			if (info.bus == QLatin1String("USB"))
-				return AddressKind{wifi ? tr("%1 (USB Wi-Fi adapter)").arg(name) : tr("%1 (USB network, such as phone tethering)").arg(name),
-								   wifi ? tr("The phone needs to be on the same Wi-Fi network.") : tr("A device connected by USB cable. For a phone with tethering on, this has the lowest delay."),
-								   wifi ? 1 : 2};
+				return AddressKind{wifi ? tr("Local network") : tr("USB cable"), name, wifi ? 1 : 2};
 			if (!info.hardware)
 			{
 				if (wifi)
-					return AddressKind{tr("%1 (Wi-Fi hotspot from this PC)").arg(name), tr("Use this when the phone joins the Wi-Fi hotspot made by this PC."), 3};
+					return AddressKind{tr("This PC's hotspot"), name, 3};
 				if (info.ifType == 53 || info.ifType == 131 || info.bus == QLatin1String("SWD") || info.bus == QLatin1String("ROOT"))
-					return AddressKind{tr("%1 (VPN or tunnel)").arg(name), tr("Works from anywhere if the phone has the same VPN app. Traffic over a VPN such as Tailscale is encrypted."), 20};
-				return AddressKind{tr("%1 (virtual network, not for phones)").arg(name), tr("A virtual switch for virtual machines on this PC. A phone cannot reach it."), 30};
+					return AddressKind{tr("VPN"), name, 10};
+				return AddressKind{tr("Virtual adapter"), name, 30};
 			}
-			return AddressKind{wifi ? tr("%1 (Wi-Fi)").arg(name) : tr("%1 (wired network)").arg(name),
-							   wifi ? tr("The phone needs to be on the same Wi-Fi network.") : tr("The phone needs to be on the same network, usually the same router."),
-							   wifi ? 1 : 0};
+			return AddressKind{tr("Local network"), name, wifi ? 1 : 0};
 		}
-		if (wifi)
-			return AddressKind{tr("%1 (Wi-Fi)").arg(name), tr("The phone needs to be on the same Wi-Fi network."), 1};
-		if (iface.type() == QNetworkInterface::Ethernet)
-			return AddressKind{tr("%1 (wired network)").arg(name), tr("The phone needs to be on the same network, usually the same router."), 0};
-		return AddressKind{name.isEmpty() ? tr("other adapter") : name, tr("Use it if the phone can reach this adapter's network."), 10};
+		return AddressKind{tr("Local network"), name, wifi ? 1 : 0};
 	};
 	struct Candidate
 	{
@@ -700,7 +731,6 @@ void Server::initServer()
 		const QString address = candidates.at(i).address.toString();
 		auto *item = new QListWidgetItem(QStringLiteral("%1   %2%3")
 											 .arg(address, candidates.at(i).kind.label, i == 0 ? tr("  (recommended)") : QString()));
-		item->setToolTip(candidates.at(i).kind.tip);
 		item->setData(Qt::UserRole, address);
 		ui->IPList->addItem(item);
 		QLabel *QRWidget = new QLabel();
@@ -708,6 +738,162 @@ void Server::initServer()
 		ui->QRViewer->addWidget(QRWidget);
 		qrLabels.push_back(QRWidget);
 		qrAddresses << address;
+	}
+	// Connect device page: a join code, then one card with its own QR code for every address a phone could use
+	if (connectPageWidget != nullptr)
+	{
+		ui->connectionCard->hide();
+		ui->qrCard->hide();
+		joinCode = QString::number(QRandomGenerator::global()->bounded(100000, 1000000));
+		debugLog(QStringLiteral("Join code is %1").arg(joinCode));
+		auto *host = new QWidget(connectPageWidget);
+		auto *hostLayout = new QVBoxLayout(host);
+		hostLayout->setContentsMargins(0, 0, 0, 0);
+		hostLayout->setSpacing(14);
+
+		auto *codeRow = new QHBoxLayout();
+		codeRow->setSpacing(12);
+		auto *codeCaption = new QLabel(tr("Join code"), host);
+		codeCaption->setProperty("role", "caption");
+		joinCodeLabel = new QLabel(host);
+		joinCodeLabel->setStyleSheet("font-size: 24pt; font-weight: 800; letter-spacing: 6px; color: #F5F5F5;");
+		joinCodeLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+		auto *copyCode = new QPushButton(tr("Copy code"), host);
+		auto *newCode = new QPushButton(tr("Generate new code"), host);
+		for (QPushButton *button : {copyCode, newCode})
+		{
+			button->setCursor(Qt::PointingHandCursor);
+			button->setMinimumHeight(30);
+		}
+		connect(copyCode, &QPushButton::clicked, this, [this, copyCode]() {
+			QApplication::clipboard()->setText(joinCode);
+			copyCode->setText(tr("Copied"));
+			QTimer::singleShot(1500, copyCode, [copyCode]() { copyCode->setText(tr("Copy code")); });
+		});
+		connect(newCode, &QPushButton::clicked, this, [this]() {
+			joinCode = QString::number(QRandomGenerator::global()->bounded(100000, 1000000));
+			refreshConnectCards();
+		});
+		codeRow->addWidget(codeCaption);
+		codeRow->addWidget(joinCodeLabel);
+		codeRow->addWidget(copyCode);
+		codeRow->addWidget(newCode);
+		codeRow->addStretch();
+		const bool needCode = codeRequired();
+		codeCaption->setVisible(needCode);
+		joinCodeLabel->setVisible(needCode);
+		copyCode->setVisible(needCode);
+		newCode->setVisible(needCode);
+		hostLayout->addLayout(codeRow);
+		auto *codeHelp = new QLabel(tr("Scan a QR code, or enter the address and this code in the Android app."), host);
+		codeHelp->setProperty("role", "caption");
+		codeHelp->setVisible(needCode);
+		hostLayout->addWidget(codeHelp);
+
+		auto *grid = new QGridLayout();
+		grid->setSpacing(16);
+		connectGrid = grid;
+		connectHost = host;
+		int shown = 0;
+		QStringList others;
+		for (const Candidate &candidate : candidates)
+		{
+			const QString address = candidate.address.toString();
+			if (candidate.kind.rank > 25)
+			{
+				others << QStringLiteral("%1  %2").arg(address, candidate.kind.sub);
+				continue;
+			}
+			ConnectCard entry;
+			entry.address = address;
+			entry.card = new QFrame(host);
+			entry.card->setObjectName("addressCard");
+			entry.card->setStyleSheet(QString("QFrame#addressCard { background: #101013; border: 1px solid %1; border-radius: 8px; } "
+											  "QFrame#addressCard QLabel { background: transparent; border: none; }")
+										  .arg(shown == 0 ? QStringLiteral("#F5F5F5") : QStringLiteral("#2A2A30")));
+			entry.title = new QLabel(candidate.kind.label, entry.card);
+			entry.title->setStyleSheet("font-weight: 700; font-size: 11pt; color: #F5F5F5;");
+			entry.sub = new QLabel(shown == 0 ? tr("%1  \u00B7  Recommended").arg(candidate.kind.sub) : candidate.kind.sub, entry.card);
+			entry.sub->setProperty("role", "caption");
+			entry.qr = new QLabel(entry.card);
+			entry.qr->setAlignment(Qt::AlignCenter);
+			entry.url = new QLabel(entry.card);
+			entry.url->setProperty("role", "caption");
+			entry.url->setWordWrap(false);
+			entry.url->setTextInteractionFlags(Qt::TextSelectableByMouse);
+			entry.copy = new QPushButton(tr("Copy link"), entry.card);
+			entry.copy->setCursor(Qt::PointingHandCursor);
+			entry.copy->setMinimumHeight(30);
+			QPushButton *copy = entry.copy;
+			connect(copy, &QPushButton::clicked, this, [this, copy, address]() {
+				QApplication::clipboard()->setText(connectUrl(address));
+				copy->setText(tr("Copied"));
+				QTimer::singleShot(1500, copy, [copy]() { copy->setText(tr("Copy link")); });
+			});
+			connectCards.push_back(entry);
+			++shown;
+		}
+		if (SettingsSingleton::instance().qsettings()->value("server/bluetooth", false).toBool())
+		{
+			auto *card = new QFrame(host);
+			card->setObjectName("addressCard");
+			card->setStyleSheet("QFrame#addressCard { background: #101013; border: 1px solid #2A2A30; border-radius: 8px; } "
+								"QFrame#addressCard QLabel { background: transparent; border: none; }");
+			auto *cardLayout = new QHBoxLayout(card);
+			cardLayout->setContentsMargins(20, 16, 20, 16);
+			cardLayout->setSpacing(24);
+			auto *text = new QVBoxLayout();
+			text->setSpacing(4);
+			auto *title = new QLabel(tr("Bluetooth"), card);
+			title->setStyleSheet("font-weight: 700; font-size: 11pt; color: #F5F5F5;");
+			auto *status = new QLabel(tr("Waiting for a Bluetooth connection"), card);
+			status->setProperty("role", "caption");
+			text->addWidget(title);
+			text->addWidget(status);
+			text->addSpacing(10);
+			const QStringList steps{tr("Pair your phone with this PC."), tr("In AirDeck, tap Connect via Bluetooth."), tr("Enter the join code shown above.")};
+			for (int i = 0; i < steps.size(); ++i)
+			{
+				auto *row = new QHBoxLayout();
+				row->setSpacing(10);
+				auto *number = new QLabel(QString::number(i + 1), card);
+				number->setFixedSize(18, 18);
+				number->setAlignment(Qt::AlignCenter);
+				number->setStyleSheet("background: #2A2A30; color: #B0B0B8; border-radius: 9px; font-size: 8pt; font-weight: 700;");
+				auto *label = new QLabel(steps.at(i), card);
+				label->setStyleSheet("color: #E0E0E5; font-size: 9pt;");
+				row->addWidget(number);
+				row->addWidget(label, 1);
+				text->addLayout(row);
+			}
+			auto *open = new QPushButton(tr("Open Bluetooth settings"), card);
+			open->setFixedSize(190, 36);
+			open->setCursor(Qt::PointingHandCursor);
+			connect(open, &QPushButton::clicked, this, []() { QDesktopServices::openUrl(QUrl(QStringLiteral("ms-settings:bluetooth"))); });
+			cardLayout->addLayout(text, 1);
+			cardLayout->addWidget(open, 0, Qt::AlignVCenter);
+			connectExtraCards.push_back(card);
+		}
+		hostLayout->addLayout(grid);
+		if (!others.isEmpty())
+		{
+			auto *otherLabel = new QLabel(tr("Not for phones: %1").arg(others.join(QStringLiteral("   \u00B7   "))), host);
+			otherLabel->setProperty("role", "caption");
+			otherLabel->setWordWrap(true);
+			hostLayout->addWidget(otherLabel);
+		}
+		hostLayout->addStretch(1);
+		host->installEventFilter(this);
+		// The cards scroll when the window is too short for all of them
+		auto *scroll = new QScrollArea(connectPageWidget);
+		scroll->setWidgetResizable(true);
+		scroll->setFrameShape(QFrame::NoFrame);
+		scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+		scroll->setStyleSheet("QScrollArea { background: transparent; border: none; } QScrollArea > QWidget > QWidget { background: transparent; }");
+		scroll->setWidget(host);
+		if (auto *layout = qobject_cast<QHBoxLayout *>(connectPageWidget->layout()))
+			layout->insertWidget(0, scroll, 1);
+		refreshConnectCards();
 	}
 	// Show every address without scrolling, up to six
 	if (ui->IPList->count() > 0)
@@ -848,7 +1034,7 @@ void Server::updateStatus()
 	const int port = tcpServer != nullptr ? tcpServer->serverPort() : 0;
 	if (countPill != nullptr)
 	{
-		const QString modeName = serverMode == ExecutorType::VigemExecutor ? (padStyleIsPlayStation() ? tr("DualShock 4 (ViGEm)") : tr("Xbox 360 (ViGEm)"))
+		const QString modeName = serverMode == ExecutorType::VigemExecutor ? tr("ViGEm virtual controllers")
 								 : serverMode == ExecutorType::GamepadExecutor ? tr("Windows virtual gamepad")
 																			   : tr("Keyboard and mouse");
 		countPill->setText(tr("%1  \u00B7  Port %2").arg(modeName).arg(port));
@@ -906,67 +1092,211 @@ bool Server::padStyleFor(const Client &client) const
 	return padStyleIsPlayStation();
 }
 
-bool Server::anyXboxOverride() const
+int Server::xboxControllersInUse(const Client *except) const
 {
-	auto *settings = SettingsSingleton::instance().qsettings();
-	settings->beginGroup("pad_style_devices");
-	bool found = false;
-	for (const QString &key : settings->childKeys())
-		found = found || settings->value(key).toString() == QLatin1String("xbox");
-	settings->endGroup();
-	return found;
+	return static_cast<int>(std::count_if(clients.begin(), clients.end(), [except](const std::unique_ptr<Client> &c) {
+		return c.get() != except && c->active && !c->ds4 && c->executor != nullptr;
+	}));
 }
 
 void Server::changePadStyle(int slot)
 {
 	if (serverMode != ExecutorType::VigemExecutor)
 		return;
+#ifdef _WIN32
 	const auto it = std::find_if(clients.begin(), clients.end(), [slot](const std::unique_ptr<Client> &c) { return c->active && c->slot == slot; });
 	if (it == clients.end())
 		return;
 	Client &client = **it;
-	auto *settings = SettingsSingleton::instance().qsettings();
-	const QString key = QStringLiteral("pad_style_devices/") + deviceStyleKey(client);
-	const QVariant previous = settings->value(key);
 	const bool toDs4 = !client.ds4;
-	settings->setValue(key, toDs4 ? QStringLiteral("playstation") : QStringLiteral("xbox"));
-	debugLog(QStringLiteral("Switching slot %1 (%2) to %3").arg(slot).arg(deviceKey(client), toDs4 ? QStringLiteral("DualShock 4") : QStringLiteral("Xbox 360")));
-	// An Xbox pad stays plugged in for the next device, a DualShock 4 is removed with its owner
-	if (client.pad != nullptr)
+	if (!toDs4 && xboxControllersInUse(&client) >= 4)
 	{
-		client.pad->release_all();
-		client.pad = nullptr;
-	}
-	if (client.executor)
-	{
-		client.executor->release_all();
-		client.executor.reset();
-	}
-	client.active = false;
-	client.slot = 0;
-	client.ds4 = false;
-	QString failure;
-	if (!activate(client, &failure))
-	{
-		if (previous.isValid())
-			settings->setValue(key, previous);
-		else
-			settings->remove(key);
-		QString again;
-		if (!activate(client, &again))
-		{
-			refuse(client, again);
-			return;
-		}
-		updateSlots();
-		ui->clientLabel->setText(failure);
+		ui->clientLabel->setText(tr("Four Xbox controllers are already connected. Switch another one to DualShock 4 or disconnect it first."));
 		return;
 	}
-	if (client.protocol == Client::Protocol::WebSocket)
-		sendWebJson(client, QJsonObject{{"t", "slot"}, {"n", client.slot}, {"v", webPageVersion()}});
-	else
-		client.socket->write("VGPSLOT:" + QByteArray::number(client.slot) + "\n");
+	// The new pad is created before the old one goes, and keeps the same controller number
+	try
+	{
+		auto next = std::make_unique<ViGEmExecutor>(toDs4, slot, -1);
+		next->setRumbleCallback([this, slot](unsigned char l, unsigned char s) {
+			QMetaObject::invokeMethod(this, [this, slot, l, s]() { pushRumble(slot, l, s); }, Qt::QueuedConnection);
+		});
+		if (client.executor)
+			client.executor->release_all();
+		client.executor = std::move(next);
+	}
+	catch (const std::exception &e)
+	{
+		ui->clientLabel->setText(QString::fromUtf8(e.what()));
+		return;
+	}
+	client.ds4 = toDs4;
+	// Remember the choice for this device, so it comes back the same way next time
+	SettingsSingleton::instance().qsettings()->setValue("pad_style_devices/" + deviceStyleKey(client),
+																  toDs4 ? QStringLiteral("playstation") : QStringLiteral("xbox"));
+	debugLog(QStringLiteral("Slot %1 (%2) is now a %3").arg(slot).arg(deviceKey(client), toDs4 ? QStringLiteral("DualShock 4") : QStringLiteral("Xbox 360")));
 	updateSlots();
+#endif
+}
+
+bool Server::codeRequired() const
+{
+	return SettingsSingleton::instance().qsettings()->value("server/require_code", true).toBool();
+}
+
+QString Server::connectUrl(const QString &address) const
+{
+	QString url = QStringLiteral("http://%1:%2/").arg(address).arg(tcpServer != nullptr ? tcpServer->serverPort() : 0);
+	if (codeRequired())
+		url += QStringLiteral("?c=") + joinCode;
+	return url;
+}
+
+void Server::refreshConnectCards()
+{
+	if (joinCodeLabel != nullptr)
+		joinCodeLabel->setText(QStringLiteral("%1 %2").arg(joinCode.left(3), joinCode.mid(3)));
+	for (ConnectCard &card : connectCards)
+	{
+		const QString url = connectUrl(card.address);
+		card.image = createQR(url, 1, 8);
+		card.url->setText(url);
+	}
+	relayoutConnectGrid();
+}
+
+// Columns follow the width: cards are 320 to 440 wide stacked, and once one reaches 480 it turns into a QR code beside
+// its details. There are never more columns than cards, and the QR code stays a readable size instead of growing.
+void Server::relayoutConnectGrid()
+{
+	if (connectGrid == nullptr || connectHost == nullptr)
+		return;
+	const int gap = 16;
+	const int width = std::max(connectHost->width(), 320);
+	const int count = static_cast<int>(connectCards.size() + connectExtraCards.size());
+	if (count == 0)
+		return;
+	const int columns = std::clamp((width + gap) / (320 + gap), 1, std::min(count, 4));
+	int cardWidth = std::min((width - gap * (columns - 1)) / columns, 640);
+	const bool horizontal = cardWidth >= 480;
+	if (!horizontal)
+		cardWidth = std::min(cardWidth, 440);
+
+	while (QLayoutItem *item = connectGrid->takeAt(0))
+		delete item;
+	for (int c = 0; c < 6; ++c)
+		connectGrid->setColumnStretch(c, 0);
+	for (int r = 0; r < 8; ++r)
+		connectGrid->setRowMinimumHeight(r, 0);
+	std::vector<int> rowHeights(8, 0);
+
+	int index = 0;
+	for (ConnectCard &entry : connectCards)
+	{
+		// Style sheets change font sizes, so measure only after they have been applied
+		for (QWidget *part : {static_cast<QWidget *>(entry.card), static_cast<QWidget *>(entry.title), static_cast<QWidget *>(entry.sub), static_cast<QWidget *>(entry.url), static_cast<QWidget *>(entry.copy)})
+			part->ensurePolished();
+		// Rebuild the card's own layout for the new arrangement
+		delete entry.card->layout();
+		auto *info = new QVBoxLayout();
+		info->setSpacing(6);
+		if (horizontal)
+		{
+			auto *row = new QHBoxLayout(entry.card);
+			row->setContentsMargins(20, 16, 20, 16);
+			row->setSpacing(20);
+			row->addWidget(entry.qr, 0, Qt::AlignTop);
+			info->addWidget(entry.title);
+			info->addWidget(entry.sub);
+			info->addSpacing(6);
+			info->addWidget(entry.url);
+			info->addStretch(1);
+			info->addWidget(entry.copy);
+			row->addLayout(info, 1);
+		}
+		else
+		{
+			auto *column = new QVBoxLayout(entry.card);
+			column->setContentsMargins(16, 14, 16, 14);
+			column->setSpacing(8);
+			column->addWidget(entry.title);
+			column->addWidget(entry.sub);
+			column->addWidget(entry.qr, 0, Qt::AlignHCenter);
+			column->addWidget(entry.url);
+			column->addWidget(entry.copy);
+			delete info;
+		}
+		const int side = horizontal ? 208 : 224;
+		entry.qr->setFixedSize(side, side);
+		entry.qr->setPixmap(QPixmap::fromImage(entry.image).scaled(side, side, Qt::KeepAspectRatio, Qt::FastTransformation));
+		entry.card->setFixedWidth(cardWidth);
+		// A wrapped label's height depends on the width, so give the card the height its contents need at this width
+		if (QLayout *inner = entry.card->layout())
+		{
+			inner->activate();
+			int height = inner->hasHeightForWidth() ? inner->totalHeightForWidth(cardWidth) : inner->totalSizeHint().height();
+			height = std::max({height, inner->totalMinimumSize().height(), entry.card->minimumSizeHint().height(), entry.card->sizeHint().height()});
+			entry.card->setMinimumHeight(height);
+		}
+		entry.horizontal = horizontal;
+		connectGrid->addWidget(entry.card, index / columns, index % columns);
+		rowHeights[std::min(index / columns, 7)] = std::max(rowHeights[std::min(index / columns, 7)], std::max(entry.card->minimumHeight(), entry.card->sizeHint().height()));
+		++index;
+	}
+	// Notes such as Bluetooth take the whole width under the cards, so no cell is left half empty
+	int nextRow = (index + columns - 1) / columns;
+	for (QFrame *extra : connectExtraCards)
+	{
+		extra->setMinimumWidth(0);
+		extra->setMaximumWidth(QWIDGETSIZE_MAX);
+		connectGrid->addWidget(extra, nextRow, 0, 1, columns);
+		rowHeights[std::min(nextRow, 7)] = std::max(rowHeights[std::min(nextRow, 7)], extra->sizeHint().height());
+		++nextRow;
+	}
+	// Each row is as tall as its tallest card, so a later row never slides under an earlier one
+	for (int r = 0; r < 8; ++r)
+		connectGrid->setRowMinimumHeight(r, rowHeights[r]);
+	connectGrid->setColumnStretch(columns, 1);
+	connectGrid->invalidate();
+
+	// Shrink the QR codes just enough that everything fits without scrolling, down to a still scannable 112 px
+	QWidget *viewport = connectHost->parentWidget();
+	if (viewport != nullptr && !connectCards.empty() && connectHost->layout() != nullptr)
+	{
+		connectHost->layout()->activate();
+		const int excess = connectHost->layout()->sizeHint().height() - viewport->height();
+		const int cardRows = (static_cast<int>(connectCards.size()) + columns - 1) / columns;
+		const int side = horizontal ? 208 : 224;
+		const int delta = std::min((excess + cardRows - 1) / cardRows, side - 112);
+		if (excess > 0 && delta > 0)
+		{
+			std::fill(rowHeights.begin(), rowHeights.end(), 0);
+			int i = 0;
+			for (ConnectCard &entry : connectCards)
+			{
+				entry.qr->setFixedSize(side - delta, side - delta);
+				entry.qr->setPixmap(QPixmap::fromImage(entry.image).scaled(side - delta, side - delta, Qt::KeepAspectRatio, Qt::FastTransformation));
+				if (QLayout *inner = entry.card->layout())
+				{
+					inner->activate();
+					int height = inner->hasHeightForWidth() ? inner->totalHeightForWidth(cardWidth) : inner->totalSizeHint().height();
+					height = std::max(height, inner->totalMinimumSize().height());
+					entry.card->setMinimumHeight(height);
+				}
+				rowHeights[std::min(i / columns, 7)] = std::max(rowHeights[std::min(i / columns, 7)], entry.card->minimumHeight());
+				++i;
+			}
+			int extraRow = (i + columns - 1) / columns;
+			for (QFrame *extra : connectExtraCards)
+			{
+				const int r = std::min(extraRow++, 7);
+				rowHeights[r] = std::max(rowHeights[r], extra->sizeHint().height());
+			}
+			for (int r = 0; r < 8; ++r)
+				connectGrid->setRowMinimumHeight(r, rowHeights[r]);
+			connectGrid->invalidate();
+		}
+	}
 }
 
 bool Server::multiControllerEnabled() const
@@ -1000,6 +1330,8 @@ void Server::debugLog(const QString &line, bool force)
 
 QString Server::deviceKey(const Client &client) const
 {
+	if (!client.viaKey.isEmpty())
+		return client.viaKey;
 	bool ok = false;
 	const QHostAddress address = client.socket->peerAddress();
 	const quint32 v4 = address.toIPv4Address(&ok);
@@ -1048,7 +1380,10 @@ bool Server::listenServer()
 	int port = SettingsSingleton::instance().port();
 	if (port < 1024 || port > 65535)
 		port = 0;
-	return tcpServer->listen(QHostAddress::AnyIPv4, port) || (port != 0 && tcpServer->listen(QHostAddress::AnyIPv4, 0));
+	const bool listening = tcpServer->listen(QHostAddress::AnyIPv4, port) || (port != 0 && tcpServer->listen(QHostAddress::AnyIPv4, 0));
+	if (listening && SettingsSingleton::instance().qsettings()->value("server/bluetooth", false).toBool())
+		BluetoothLink::start(tcpServer->serverPort());
+	return listening;
 }
 
 void Server::dropClients()
@@ -1083,6 +1418,7 @@ void Server::stopServer()
 {
 	if (restarting || stopped)
 		return;
+	BluetoothLink::stop();
 	dropClients();
 	stopped = true;
 	ui->statusLabel->setText(tr("Server stopped"));
@@ -1356,7 +1692,7 @@ void Server::updateSlots()
 			freeSlots.push_back(i + 1);
 		// Controllers 5 to 8 are always the PlayStation style ones, and so is every slot when PlayStation is chosen
 		const bool psStyle = padStyleIsPlayStation();
-		const bool ps4 = i >= 4 || psStyle;
+		const bool ps4 = owner != nullptr ? owner->ds4 : (psStyle && serverMode == ExecutorType::VigemExecutor);
 		const QColor slot = slotColor(i + 1);
 		const QColor art = active ? slot : QColor("#4A4A52");
 		const QString slotRgb = QString("%1,%2,%3").arg(slot.red()).arg(slot.green()).arg(slot.blue());
@@ -1369,8 +1705,7 @@ void Server::updateSlots()
 		QString tip = active ? QString() : (usable ? tr("Available. Click to connect a device.") : tr("Not available in this mode"));
 		if (ps4)
 		{
-			const QString note = psStyle ? tr("Appears as a PlayStation controller. Games with PlayStation support show PlayStation buttons.")
-										 : tr("Appears as a PlayStation controller. Games that only read XInput will not see it.");
+			const QString note = tr("Appears as a DualShock 4. Games that only read XInput will not see it.");
 			tip = tip.isEmpty() ? note : tip + QStringLiteral("\n") + note;
 		}
 		card.frame->setToolTip(tip);
@@ -1406,22 +1741,32 @@ void Server::updateSlots()
 		// Only the status text remains in an empty tile, so it can sit midway between the artwork and the button
 		card.chips->setVisible(active);
 		card.detail->setVisible(active);
-		card.test->setText(tr("+  Connect device"));
+		card.test->setText(tr("Connect device"));
 		card.test->setVisible(!active);
 		card.disconnect->setVisible(active);
 		card.padStyle->setVisible(active && serverMode == ExecutorType::VigemExecutor);
+		// With the switch showing, disconnect shrinks to a small button beside it
+		card.disconnect->setToolTip(tr("Disconnect this controller"));
+		card.disconnect->setStyleSheet("QPushButton { color: #E5484D; border: 1px solid #5A2A2D; border-radius: 4px; background: transparent; padding: 1px 4px; font-size: 8.5pt; } "
+									   "QPushButton:hover { background: #2A1517; border-color: #E5484D; } "
+									   "QPushButton:pressed { background: #1C0E10; }");
 		if (active)
 		{
-			card.padStyle->setText(owner->ds4 ? tr("DualShock 4  \u21C4  Xbox 360") : tr("Xbox 360  \u21C4  DualShock 4"));
-			card.padStyle->setToolTip(owner->ds4 ? tr("Appears to games as a DualShock 4. Click to appear as an Xbox 360 controller. The choice is remembered for this device.")
-												 : tr("Appears to games as an Xbox 360 controller. Click to appear as a DualShock 4. The choice is remembered for this device."));
+			card.padXbox->setChecked(!owner->ds4);
+			card.padPs->setChecked(owner->ds4);
+			// Only four Xbox controller numbers exist in Windows
+			const bool xboxFull = owner->ds4 && xboxControllersInUse(owner) >= 4;
+			card.padXbox->setEnabled(!xboxFull);
+			card.padXbox->setToolTip(xboxFull ? tr("Four Xbox controllers are already connected. Switch another to DualShock 4 first.")
+											  : tr("Appears to games as an Xbox 360 controller."));
+			card.padPs->setToolTip(tr("Appears to games as a DualShock 4. The choice is remembered for this device."));
 		}
 		card.test->setStyleSheet("QPushButton { color: #F5F5F5; border: 1px solid #4A4A52; border-radius: 4px; background: transparent; } "
 								 "QPushButton:hover { background: #1E1E22; border-color: #6A6A72; } "
 								 "QPushButton:pressed { background: #141416; }");
 		if (!active)
 		{
-			card.title->setText(tr("Waiting for controller"));
+			card.title->setText(tr("Available"));
 			card.title->setStyleSheet("font-size: 11pt; font-weight: 600; color: #8A8A92;");
 			card.detail->setText(QStringLiteral("\u00A0"));
 			continue;
@@ -1455,6 +1800,7 @@ void Server::updateSlots()
 		card.ip->parentWidget()->setStyleSheet(chipStyle);
 		card.outText->setText(outputName(*owner));
 		card.outText->parentWidget()->setStyleSheet(chipStyle);
+		card.outText->parentWidget()->setVisible(serverMode != ExecutorType::VigemExecutor);
 	}
 	if (slotNote != nullptr)
 		slotNote->hide();
@@ -1512,110 +1858,30 @@ bool Server::activate(Client &client, QString *failure)
 	else if (mode == ExecutorType::VigemExecutor)
 	{
 #ifdef _WIN32
-		const int xboxInUse = static_cast<int>(std::count_if(
-			clients.begin(), clients.end(),
-			[](const std::unique_ptr<Client> &c) { return c->active && !c->ds4; }));
-		const bool wantDs4 = padStyleFor(client);
-		// All eight slots are DualShock 4 only while PlayStation is the default and nothing needs an Xbox pad
-		const bool allEight = padStyleIsPlayStation() && xboxPads.empty() && xboxInUse == 0 && !anyXboxOverride();
-		const bool useDs4 = wantDs4 || xboxInUse >= 4;
-		if (!useDs4)
+		// Any slot can hold either kind of pad. Windows only has four Xbox (XInput) controller numbers, so at most
+		// four Xbox pads exist at a time and the rest are DualShock 4.
+		const bool useDs4 = padStyleFor(client) || xboxControllersInUse(&client) >= 4;
+		for (int candidate = 1; candidate <= 8 && chosenSlot == 0; ++candidate)
 		{
-			// Xbox pads are numbered from slot 1, so they cannot sit above DualShock 4 controllers that took those slots
-			for (const auto &other : clients)
-			{
-				if (other.get() != &client && other->active && other->ds4 && other->slot <= 4)
-				{
-					*failure = tr("Controllers 1 to 4 are DualShock 4 pads. Switch those to Xbox 360 first, or use a free DualShock 4 slot.");
-					return false;
-				}
-			}
+			if (!slotUsed(candidate))
+				chosenSlot = candidate;
 		}
-		if (useDs4)
+		if (chosenSlot == 0)
 		{
-			const std::vector<int> candidates = allEight ? std::vector<int>{1, 2, 3, 4, 5, 6, 7, 8} : std::vector<int>{5, 6, 7, 8};
-			for (int candidate : candidates)
-			{
-				if (!slotUsed(candidate))
-				{
-					chosenSlot = candidate;
-					break;
-				}
-			}
-			if (chosenSlot == 0)
-			{
-				*failure = tr("All 8 controller slots are in use.");
-				return false;
-			}
+			*failure = tr("All 8 controller slots are in use.");
+			return false;
 		}
-		if (useDs4)
+		try
 		{
-			try
-			{
-				client.executor = std::make_unique<ViGEmExecutor>(true, chosenSlot, -1);
-				client.executor->setRumbleCallback([this, chosenSlot](unsigned char l, unsigned char s) {
-					QMetaObject::invokeMethod(this, [this, chosenSlot, l, s]() { pushRumble(chosenSlot, l, s); }, Qt::QueuedConnection);
-				});
-			}
-			catch (const std::exception &e)
-			{
-				*failure = QString::fromUtf8(e.what());
-				return false;
-			}
+			client.executor = std::make_unique<ViGEmExecutor>(useDs4, chosenSlot, -1);
+			client.executor->setRumbleCallback([this, chosenSlot](unsigned char l, unsigned char s) {
+				QMetaObject::invokeMethod(this, [this, chosenSlot, l, s]() { pushRumble(chosenSlot, l, s); }, Qt::QueuedConnection);
+			});
 		}
-		else
+		catch (const std::exception &e)
 		{
-			// Xbox pads stay plugged in, one per slot in XInput order, so player N is always controller N
-			int wanted = 0;
-			for (int candidate = 1; candidate <= 4 && wanted == 0; ++candidate)
-			{
-				if (!slotUsed(candidate))
-					wanted = candidate;
-			}
-			if (wanted == 0)
-			{
-				*failure = tr("All controller slots are in use.");
-				return false;
-			}
-			try
-			{
-				while (static_cast<int>(xboxPads.size()) < wanted)
-				{
-					const int padSlot = static_cast<int>(xboxPads.size()) + 1;
-					xboxPads.push_back(std::make_unique<ViGEmExecutor>(false, -1, padSlot - 1));
-					xboxPads.back()->setRumbleCallback([this, padSlot](unsigned char l, unsigned char s) {
-						QMetaObject::invokeMethod(this, [this, padSlot, l, s]() { pushRumble(padSlot, l, s); }, Qt::QueuedConnection);
-					});
-				}
-			}
-			catch (const std::exception &e)
-			{
-				*failure = QString::fromUtf8(e.what());
-				return false;
-			}
-			client.pad = xboxPads[wanted - 1].get();
-			if (client.pad->slot() != wanted)
-				qWarning() << "Player" << wanted << "is XInput controller" << client.pad->slot()
-						   << "because another virtual pad is still plugged in";
-			// The first controller should be controller 1 for Windows too. If not, start over once: the restart
-			// clears stray pads. A second mismatch in a row is left alone so this cannot loop.
-			if (wanted == 1 && client.pad->slot() > 0)
-			{
-				if (client.pad->slot() == 1)
-				{
-					numberingRetried = false;
-				}
-				else if (!numberingRetried)
-				{
-					numberingRetried = true;
-					debugLog(QStringLiteral("Controller 1 is XInput controller %1, restarting the server").arg(client.pad->slot()));
-					QTimer::singleShot(800, this, [this]() {
-						if (!restarting)
-							restartNow();
-					});
-				}
-			}
-			chosenSlot = wanted;
+			*failure = QString::fromUtf8(e.what());
+			return false;
 		}
 		client.ds4 = useDs4;
 #endif
@@ -1719,6 +1985,11 @@ void Server::notePong(Client &client, quint32 id)
 	const double ms = static_cast<double>(nowNs() - client.pingSentNs) / 1.0e6;
 	client.pingSentNs = 0;
 	client.lastRttMs = ms;
+	// Let the device show its own round trip time too
+	if (client.protocol == Client::Protocol::WebSocket)
+		sendWebJson(client, QJsonObject{{"t", "lat"}, {"ms", ms}});
+	else if (client.pingSupported)
+		client.socket->write("VGPLAT:" + QByteArray::number(ms, 'f', 1) + "\n");
 	client.rtts.push_back(ms);
 	if (client.rtts.size() > 120)
 		client.rtts.erase(client.rtts.begin());
@@ -1759,7 +2030,7 @@ QString Server::latencyText(const Client &client) const
 {
 	if (client.lastRttMs < 0)
 		return QString();
-	return tr("%1 ms").arg(client.lastRttMs, 0, 'f', client.lastRttMs < 10 ? 1 : 0);
+	return tr("%1 ms").arg(std::max(1, static_cast<int>(client.lastRttMs + 0.5)));
 }
 
 bool Server::needsApproval(const Client &client) const
@@ -1854,7 +2125,60 @@ void Server::refuse(Client &client, const QString &why)
 		sendWebJson(client, QJsonObject{{"t", "refused"}, {"why", why}, {"v", webPageVersion()}});
 		sendWebFrame(socket, QByteArray(), 8);
 	}
+	else if (client.protocol == Client::Protocol::Native)
+		socket->write("VGPREFUSED:" + why.toUtf8() + "\n");
 	socket->disconnectFromHost();
+}
+
+void Server::admit(Client &client, bool keepServing)
+{
+	if (needsApproval(client))
+	{
+		askApproval(client);
+		return;
+	}
+	QString failure;
+	if (!activate(client, &failure))
+	{
+		refuse(client, failure);
+		return;
+	}
+	if (client.protocol == Client::Protocol::WebSocket)
+	{
+		sendWebJson(client, QJsonObject{{"t", "slot"}, {"n", client.slot}, {"v", webPageVersion()}});
+		if (keepServing)
+			serveWebSocket(client);
+	}
+	else
+	{
+		client.socket->write("VGPSLOT:" + QByteArray::number(client.slot) + "\n");
+		if (keepServing)
+			serveNative(client);
+	}
+}
+
+// The app introduces itself with VGPHELLO:<name>|<model>|ping|<join code>. Nothing else is accepted while a code is needed.
+void Server::checkNativeHello(Client &client)
+{
+	const QByteArray prefix("VGPHELLO:");
+	if (client.buffer.size() < prefix.size() && prefix.startsWith(client.buffer))
+		return;
+	if (!client.buffer.startsWith(prefix))
+	{
+		refuse(client, tr("This server needs a join code. Update the AirDeck app and enter the code shown on the PC."));
+		return;
+	}
+	const int end = client.buffer.indexOf('\n');
+	if (end < 0)
+		return;
+	const QStringList parts = QString::fromUtf8(client.buffer.mid(prefix.size(), end - prefix.size())).split('|');
+	if (parts.value(3).trimmed() != joinCode)
+	{
+		refuse(client, tr("Wrong join code. Check the code shown on the PC."));
+		return;
+	}
+	client.awaitingHello = false;
+	admit(client, true);
 }
 
 void Server::handleConnection()
@@ -1940,6 +2264,22 @@ void Server::serveClient()
 		return;
 	}
 
+	// A Bluetooth phone arrives through a relay on this PC. Its first line says which phone it is.
+	if (client.protocol == Client::Protocol::Unknown && client.viaKey.isEmpty() && client.socket->peerAddress().isLoopback())
+	{
+		const QByteArray via("VGPVIA:");
+		if (client.buffer.size() < via.size() && via.startsWith(client.buffer))
+			return;
+		if (client.buffer.startsWith(via))
+		{
+			const int end = client.buffer.indexOf('\n');
+			if (end < 0)
+				return;
+			client.viaKey = QString::fromUtf8(client.buffer.mid(via.size(), end - via.size())).trimmed();
+			client.buffer.remove(0, end + 1);
+		}
+	}
+
 	if (client.protocol == Client::Protocol::Unknown)
 	{
 		// Browsers speak HTTP and start with "GET ", the phone app starts with its own text or binary
@@ -1953,21 +2293,22 @@ void Server::serveClient()
 		else
 		{
 			client.protocol = Client::Protocol::Native;
-			if (needsApproval(client))
+			if (codeRequired())
+				client.awaitingHello = true;
+			else
 			{
-				askApproval(client);
-				return;
+				admit(client, false);
+				if (client.pending || !client.active)
+					return;
 			}
-			QString failure;
-			if (!activate(client, &failure))
-			{
-				refuse(client, failure);
-				return;
-			}
-			socket->write("VGPSLOT:" + QByteArray::number(client.slot) + "\n");
 		}
 	}
 
+	if (client.awaitingHello && client.protocol == Client::Protocol::Native)
+	{
+		checkNativeHello(client);
+		return;
+	}
 	if (client.pending)
 		return;
 	switch (client.protocol)
@@ -2098,19 +2439,13 @@ void Server::serveHttp(Client &client)
 							 "Connection: Upgrade\r\nSec-WebSocket-Accept: " +
 							 accept + "\r\n\r\n");
 		client.protocol = Client::Protocol::WebSocket;
-		if (needsApproval(client))
+		if (codeRequired())
 		{
-			askApproval(client);
+			client.awaitingHello = true;
+			serveWebSocket(client);
 			return;
 		}
-		QString failure;
-		if (!activate(client, &failure))
-		{
-			refuse(client, failure);
-			return;
-		}
-		sendWebJson(client, QJsonObject{{"t", "slot"}, {"n", client.slot}, {"v", webPageVersion()}});
-		serveWebSocket(client);
+		admit(client, true);
 		return;
 	}
 
@@ -2219,10 +2554,19 @@ void Server::handleWebMessage(Client &client, const QByteArray &payload)
 	const QString type = message.value("t").toString();
 	if (type == "hello")
 	{
+		if (client.awaitingHello && message.value("code").toString().trimmed() != joinCode)
+		{
+			refuse(client, tr("Wrong join code. Check the code shown on the PC."));
+			return;
+		}
+		const bool wasAwaiting = client.awaitingHello;
+		client.awaitingHello = false;
 		client.name = message.value("name").toString().left(40).trimmed();
 		client.model = message.value("model").toString().left(60).trimmed();
 		debugLog(QStringLiteral("Hello from %1: %2, %3").arg(client.socket->peerAddress().toString(), client.name, client.model));
 		updateSlots();
+		if (wasAwaiting)
+			admit(client, false);
 		return;
 	}
 	if (type == "pong")
@@ -2268,6 +2612,8 @@ bool Server::eventFilter(QObject *watched, QEvent *event)
 {
 	if (watched == pagesHolder && event->type() == QEvent::Resize && pages != nullptr)
 		pages->setGeometry(pagesHolder->rect());
+	if (watched == connectHost && (event->type() == QEvent::Resize || event->type() == QEvent::Show))
+		relayoutConnectGrid();
 	if (event->type() == QEvent::Resize)
 	{
 		for (SlotCard &card : slotCards)
